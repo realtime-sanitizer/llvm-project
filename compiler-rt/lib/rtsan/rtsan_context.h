@@ -96,5 +96,6 @@ private:
   Context &context_;
 };
 
+void InitializeContext();
 Context &GetContext();
 } // namespace __rtsan

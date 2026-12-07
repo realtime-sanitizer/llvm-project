@@ -18,12 +18,8 @@
 using namespace __sanitizer;
 using namespace __rtsan;
 
+alignas(Context) static char context_storage[sizeof(Context)];
 static Context *context = nullptr;
-
-static void InitializeContext() {
-  context = static_cast<Context *>(InternalAlloc(sizeof(Context)));
-  new (context) Context();
-}
 
 static constexpr unsigned tls_capacity_ = 512u;
 
@@ -87,9 +83,12 @@ bool __rtsan::Context::IsBypassed() const {
   return depths.Value()->bypass > 0;
 }
 
+void __rtsan::InitializeContext() {
+  CHECK_EQ(context, nullptr);
+  context = new (context_storage) Context();
+}
+
 Context &__rtsan::GetContext() {
-  if (context == nullptr) {
-    InitializeContext();
-  }
+  DCHECK_NE(context, nullptr);
   return *context;
 }

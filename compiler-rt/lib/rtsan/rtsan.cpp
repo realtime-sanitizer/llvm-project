@@ -82,6 +82,7 @@ extern "C" {
 SANITIZER_INTERFACE_ATTRIBUTE void __rtsan_init() {
   CHECK(GetInitializationState() == InitializationState::Uninitialized);
   SetInitializationState(InitializationState::Initializing);
+  InitializeContext();
 
   SanitizerToolName = "RealtimeSanitizer";
   CacheBinaryName();
