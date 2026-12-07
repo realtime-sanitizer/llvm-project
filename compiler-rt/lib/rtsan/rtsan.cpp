@@ -83,6 +83,7 @@ SANITIZER_INTERFACE_ATTRIBUTE void __rtsan_init() {
   CHECK(GetInitializationState() == InitializationState::Uninitialized);
   SetInitializationState(InitializationState::Initializing);
   InitializeContext();
+  // TODO: construct context with capacity from flags
 
   SanitizerToolName = "RealtimeSanitizer";
   CacheBinaryName();

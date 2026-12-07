@@ -9,7 +9,6 @@
 //===----------------------------------------------------------------------===//
 #include "rtsan/rtsan_context.h"
 
-#include "sanitizer_common/sanitizer_allocator_internal.h"
 #include "sanitizer_common/sanitizer_placement_new.h"
 
 #include <pthread.h>
@@ -21,52 +20,63 @@ using namespace __rtsan;
 alignas(Context) static char context_storage[sizeof(Context)];
 static Context *context = nullptr;
 
-static constexpr unsigned tls_capacity_ = 512u;
+__rtsan::Context::Context(size_t tls_capacity) : tls_(tls_capacity) {}
 
-__rtsan::Context::Context() : tls_(tls_capacity_) {}
-
-void __rtsan::Context::RealtimePush() {
+Expected<void, Context::PushError> __rtsan::Context::RealtimePush() {
   const ThreadId thread_id = GetTid();
   auto depths = tls_.Search(thread_id);
-  if (depths.HasValue())
+  if (depths.HasValue()) {
     depths.Value()->realtime++;
-  else
-    tls_.Insert(thread_id, Depths{.realtime = 1, .bypass = 0});
-  // TODO handle failure
+    return {};
+  }
+
+  // If we're here, we must have overflowed, so we can ignore the
+  // internal error kind (which could also be KeyAlreadyExists).
+  // TODO see if there's a more elegant way to do this.
+  const auto result =
+      tls_.Insert(thread_id, Depths{.realtime = 1, .bypass = 0});
+  if (!result.HasValue())
+    return Unexpected{Context::PushError::Overflow};
+
+  return {};
 }
 
-void __rtsan::Context::RealtimePop() {
+Expected<void, Context::PopError> __rtsan::Context::RealtimePop() {
+  const ThreadId thread_id = GetTid();
+  auto depths = tls_.Search(thread_id);
+  if (!depths.HasValue() || depths.Value()->realtime == 0)
+    return Unexpected{Context::PopError::Underflow};
+
+  depths.Value()->realtime--;
+  if (canCleanup(*depths.Value()))
+    return cleanup(thread_id);
+  return {};
+}
+
+Expected<void, Context::PushError> __rtsan::Context::BypassPush() {
   const ThreadId thread_id = GetTid();
   auto depths = tls_.Search(thread_id);
   if (depths.HasValue()) {
-    depths.Value()->realtime--;
-    // TODO removing this is pretty gnarly while depths is in scope
-    if (*depths.Value() == Depths{0, 0})
-      tls_.Remove(thread_id);
-  }
-  // TODO handle failure
-}
-
-void __rtsan::Context::BypassPush() {
-  const ThreadId thread_id = GetTid();
-  auto depths = tls_.Search(thread_id);
-  if (depths.HasValue())
     depths.Value()->bypass++;
-  else
-    tls_.Insert(thread_id, Depths{.realtime = 0, .bypass = 1});
-  // TODO handle failure
+    return {};
+  }
+  const auto result =
+      tls_.Insert(thread_id, Depths{.realtime = 0, .bypass = 1});
+  if (!result.HasValue())
+    return Unexpected{Context::PushError::Overflow};
+  return {};
 }
 
-void __rtsan::Context::BypassPop() {
+Expected<void, Context::PopError> __rtsan::Context::BypassPop() {
   const ThreadId thread_id = GetTid();
   auto depths = tls_.Search(thread_id);
-  if (depths.HasValue()) {
-    depths.Value()->bypass--;
-    // TODO removing this is pretty gnarly while depths is in scope
-    if (*depths.Value() == Depths{0, 0})
-      tls_.Remove(thread_id);
-  }
-  // TODO handle failure
+  if (!depths.HasValue() || depths.Value()->bypass == 0)
+    return Unexpected{Context::PopError::Underflow};
+
+  depths.Value()->bypass--;
+  if (canCleanup(*depths.Value()))
+    return cleanup(thread_id);
+  return {};
 }
 
 bool __rtsan::Context::InRealtimeContext() const {
@@ -81,6 +91,18 @@ bool __rtsan::Context::IsBypassed() const {
   if (!depths.HasValue())
     return false;
   return depths.Value()->bypass > 0;
+}
+
+bool __rtsan::Context::canCleanup(const Depths &depths) {
+  return depths.realtime == 0 && depths.bypass == 0;
+}
+
+Expected<void, Context::PopError>
+__rtsan::Context::cleanup(const ThreadId &thread_id) {
+  const auto result = tls_.Remove(thread_id);
+  if (!result.HasValue())
+    return Unexpected{Context::PopError::CleanupFailed};
+  return {};
 }
 
 void __rtsan::InitializeContext() {

@@ -10,9 +10,8 @@
 
 #pragma once
 
-#include "sanitizer_common/sanitizer_common.h"
-
 #include "rtsan/rtsan_atomic_hash_table.h"
+#include "rtsan/rtsan_expected.h"
 
 #include <stdint.h>
 
@@ -20,13 +19,17 @@ namespace __rtsan {
 
 class alignas(SANITIZER_CACHE_LINE_SIZE) Context {
 public:
-  Context();
+  enum class PushError { Overflow };
+  enum class PopError { Underflow, CleanupFailed };
 
-  void RealtimePush();
-  void RealtimePop();
+  static constexpr size_t kDefaultThreadsCapacity = 512u;
+  Context(size_t tls_capacity = kDefaultThreadsCapacity);
 
-  void BypassPush();
-  void BypassPop();
+  Expected<void, PushError> RealtimePush();
+  Expected<void, PopError> RealtimePop();
+
+  Expected<void, PushError> BypassPush();
+  Expected<void, PopError> BypassPop();
 
   bool InRealtimeContext() const;
   bool IsBypassed() const;
@@ -41,6 +44,8 @@ private:
   };
 
   using ThreadId = __sanitizer::ThreadID;
+  static bool canCleanup(const Depths &depths);
+  Expected<void, PopError> cleanup(const ThreadId &thread);
 
   /*
     Big TODO: in theory, these could collide with a valid ThreadId, which

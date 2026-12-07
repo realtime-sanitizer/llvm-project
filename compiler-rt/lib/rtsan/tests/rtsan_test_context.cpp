@@ -109,6 +109,95 @@ TEST_F(TestRtsanContext, ContextOfAThreadIsAlignedToACacheLine) {
   */
 }
 
+TEST_F(TestRtsanContext,
+       RealtimePushReportsOverflowWhenTooManyThreadsAreActive) {
+  Context context{1}; // only capacity for th
+  ASSERT_TRUE(context.RealtimePush().HasValue());
+  std::thread([&] {
+    const auto result = context.RealtimePush();
+    ASSERT_FALSE(result.HasValue());
+    EXPECT_EQ(result.Error(), Context::PushError::Overflow);
+  }).join();
+}
+
+TEST_F(TestRtsanContext, SlotIsFreedOnceAThreadLeavesAllContexts) {
+  Context context{1};
+  ASSERT_TRUE(context.RealtimePush().HasValue());
+  ASSERT_TRUE(context.RealtimePop().HasValue());
+  std::thread([&] { EXPECT_TRUE(context.RealtimePush().HasValue()); }).join();
+}
+
+TEST_F(TestRtsanContext, RealtimePopWithoutPushIsUnderflow) {
+  Context context{};
+  EXPECT_EQ(context.RealtimePop().Error(), Context::PopError::Underflow);
+}
+
+TEST_F(TestRtsanContext, RealtimePopWhileOnlyBypassedIsUnderflow) {
+  Context context{};
+  ASSERT_TRUE(context.BypassPush().HasValue());
+  EXPECT_EQ(context.RealtimePop().Error(), Context::PopError::Underflow);
+  EXPECT_TRUE(context.IsBypassed()); // bypass state left unchanged
+}
+
+TEST_F(TestRtsanContext, FailedRealtimePopDoesNotCorruptRealtimeDepth) {
+  Context context{};
+  ASSERT_TRUE(context.BypassPush().HasValue());
+  ASSERT_FALSE(context.RealtimePop().HasValue());
+  ASSERT_TRUE(context.RealtimePush().HasValue());
+  EXPECT_TRUE(context.InRealtimeContext()); // fails if realtime went to -1
+}
+
+TEST_F(TestRtsanContext, FailedBypassPopDoesNotCorruptBypassDepth) {
+  Context context{};
+  ASSERT_TRUE(context.RealtimePush().HasValue());
+  ASSERT_FALSE(context.BypassPop().HasValue());
+  ASSERT_TRUE(context.BypassPush().HasValue());
+  EXPECT_TRUE(context.IsBypassed()); // fails if bypass went to -1
+}
+
+TEST_F(TestRtsanContext, FullContextCanStillOperate) {
+  Context context{1};
+  ASSERT_TRUE(context.RealtimePush().HasValue()); // fills the context
+  EXPECT_TRUE(context.RealtimePush().HasValue());
+  EXPECT_TRUE(context.BypassPush().HasValue());
+}
+
+TEST_F(TestRtsanContext, SlotIsHeldUntilBothDepthsReachZero) {
+  Context context{1};
+  ASSERT_TRUE(context.RealtimePush().HasValue());
+  ASSERT_TRUE(context.BypassPush().HasValue());
+  ASSERT_TRUE(context.RealtimePop().HasValue());
+  EXPECT_TRUE(context.IsBypassed());
+  std::thread([&] { EXPECT_FALSE(context.RealtimePush().HasValue()); }).join();
+  ASSERT_TRUE(context.BypassPop().HasValue());
+  std::thread([&] { EXPECT_TRUE(context.RealtimePush().HasValue()); }).join();
+}
+
+TEST_F(TestRtsanContext, FailedRealtimePushLeavesNoStateBehind) {
+  Context context{1};
+  ASSERT_TRUE(context.RealtimePush().HasValue()); // fills the table
+
+  std::thread([&] {
+    const auto push_result = context.RealtimePush();
+    ASSERT_FALSE(push_result.HasValue());
+    ASSERT_EQ(push_result.Error(), Context::PushError::Overflow);
+
+    // The failed push must not count as entering a realtime context...
+    EXPECT_FALSE(context.InRealtimeContext());
+    EXPECT_FALSE(context.IsBypassed());
+
+    // ...and so there is nothing for a pop to undo.
+    const auto pop_result = context.RealtimePop();
+    ASSERT_FALSE(pop_result.HasValue());
+    EXPECT_EQ(pop_result.Error(), Context::PopError::Underflow);
+  }).join();
+
+  // The main thread's entry is untouched by the other thread's failures.
+  EXPECT_TRUE(context.InRealtimeContext());
+  ASSERT_TRUE(context.RealtimePop().HasValue());
+  EXPECT_FALSE(context.InRealtimeContext());
+}
+
 TEST_F(TestRtsanContext, IsProbablyThreadSafe) {
   std::atomic<int> num_threads_started{0};
   std::atomic<bool> all_threads_wait{true};
