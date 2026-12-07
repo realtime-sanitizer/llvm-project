@@ -9,6 +9,7 @@
 //===----------------------------------------------------------------------===//
 #pragma once
 
+#include "sanitizer_common/sanitizer_type_traits.h"
 #include "sanitizer_common/sanitizer_vector.h"
 
 #include "rtsan/rtsan_atomic_hash_table_types.h"
@@ -55,11 +56,11 @@ public:
   Expected<ValueTy *, SearchError> Search(const KeyTy &key);
   Expected<const ValueTy *, SearchError> Search(const KeyTy &key) const;
 
-  // TODO can we get a function like `operator[]`? I.e. searches and if it
-  // doesn't find anything, it claims an insert slot with a default-constructed
-  // value?
-
 private:
+  static_assert(
+      __sanitizer::is_trivially_copyable<ValueTy>::value,
+      "AtomicHashTable values are assigned without previous construction, "
+      "so ValueTy must have trivial copy/move operations.");
   using AtomicKeyTy = typename AtomicKey<KeyTy>::Type;
   enum class TryClaimSlotError { AlreadyExists, Overflow };
   enum class ClaimSlotError { FailedCompareExchange };
@@ -82,7 +83,7 @@ private:
   static bool IsEmpty(const KeyTy &key);
   static bool IsTombstone(const KeyTy &key);
   KeyTy LoadSlotKey(SlotIndex slot) const;
-  void StoreSlotKey(SlotIndex slot, const KeyTy &key);
+  void EraseSlot(SlotIndex slot);
 
   const typename HashTableConfig::SlotFn slot_fn_{};
   __sanitizer::Vector<AtomicKeyTy> keys_;
@@ -139,11 +140,8 @@ auto AtomicHashTable<Config>::Remove(const KeyTy &key)
     return Unexpected(RemoveError::KeyNotFound);
 
   // TODO would it make sense to set the value to {} at this point?
-
-  StoreSlotKey(slot.Value(), TombstoneKey);
-  using namespace __sanitizer;
+  EraseSlot(slot.Value());
   // TODO do we need a zero check here?
-  atomic_fetch_sub(&approx_size_, 1ul, memory_order::memory_order_acq_rel);
   return {};
 }
 
@@ -280,9 +278,10 @@ auto AtomicHashTable<Config>::LoadSlotKey(SlotIndex slot) const -> KeyTy {
 }
 
 template <typename Config>
-void AtomicHashTable<Config>::StoreSlotKey(SlotIndex slot, const KeyTy &key) {
+void AtomicHashTable<Config>::EraseSlot(SlotIndex slot) {
   using namespace __sanitizer;
-  atomic_store(&keys_[slot], key, memory_order::memory_order_release);
+  atomic_store(&keys_[slot], TombstoneKey, memory_order::memory_order_release);
+  atomic_fetch_sub(&approx_size_, 1ul, memory_order::memory_order_acq_rel);
 }
 
 } // namespace __rtsan
